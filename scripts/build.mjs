@@ -1,4 +1,4 @@
-// 브라우저용 산출물 생성: web/ + src/ → docs/  (GitHub Pages 소스: main 브랜치 /docs 폴더)
+// 브라우저용 산출물 생성: web/ + src/ → docs/  (저장소에는 올리지 않음. main 푸시 시 GitHub Actions가 빌드·배포 — .github/workflows/pages.yml)
 //   docs/index.html, worker.js, Pretendard-Regular.ttf, libredwg-web.wasm(통파일) + libredwg-web.wasm.part0~3(3.5MB 조각), .nojekyll
 // index.html은 통파일을 먼저 찾고, 없으면 조각을 받아 합친다. GitHub 웹 업로드 등 파일 크기 제한이 있는 곳은 조각만 올리면 된다.
 // 출력 폴더를 바꾸려면: OUT=dist npm run build  (워크허브 등 다른 곳에 배치할 때)
