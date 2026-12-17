@@ -1,6 +1,6 @@
 # DWG 도곽 PDF 변환기 — 워크허브 탑재 인계서
 
-> 작성: 2026-10-26 · v1.2 2026-11-04(외부참조 저메모리·XCLIP) · v1.3 2026-12-07(DXF 출력) · v1.4 2026-12-18(DXF 저메모리 기록·GitHub Pages 배포) · **v1.5 2026-12-18(저장소 정리: 원본+`docs/` 배포)** · 전략기획실 · 원본 프로토타입: claude.ai 아티팩트 "DWG 도곽 PDF 변환기"
+> 작성: 2026-10-26 · v1.2 2026-11-04(외부참조 저메모리·XCLIP) · v1.3 2026-12-07(DXF 출력) · v1.4 2026-12-18(DXF 저메모리 기록·GitHub Pages 배포) · **v1.5 2026-12-18(저장소 정리: 원본 관리 + GitHub Actions 자동 배포)** · 전략기획실 · 원본 프로토타입: claude.ai 아티팩트 "DWG 도곽 PDF 변환기"
 > 이 폴더 하나에 **동작이 검증된 소스 전체 + 빌드/실행 스크립트 + 이 인계서**가 들어 있다.
 > 워크허브(Claude Code) 작업자는 이 문서의 **§9 함정**을 먼저 읽고 시작할 것. 대부분의 시행착오는 이미 해결해 두었다.
 
@@ -14,7 +14,7 @@
 **운영 방식 확정: 방안 A(PC 변환) + 네이버클라우드 정적 배포**(§6-5). 사용자 수 제한 불필요.
 
 **현재 운영 주소 (2026-12-18)**
-- 외부·사내 공용(로그인 없음, 저장 가능): **https://jflowerk.github.io/dwg2pdf/** — 저장소 `jflowerk/dwg2pdf`(공개), GitHub Pages `main` / `/docs` (§6-6)
+- 외부·사내 공용(로그인 없음, 저장 가능): **https://jflowerk.github.io/dwg2pdf/** — 저장소 `jflowerk/dwg2pdf`(공개), `main` 푸시 시 GitHub Actions 자동 배포 (§6-6)
 - 사내용(전인CM 조직 계정만 저장 가능): claude.ai 아티팩트 "DWG 도곽 PDF 변환기"
 - **두 곳은 연동되지 않는 별개 사본.** 수정 시 둘 다 갱신해야 함. GitHub 쪽으로 일원화 검토 중.
 
@@ -41,7 +41,8 @@ dwg2pdf/
 │  ├─ build.mjs            ← docs/ 생성 (worker 번들 + wasm 통파일·조각 + 글꼴 + index.html + .nojekyll). OUT=dist 로 출력 폴더 변경 가능
 │  ├─ serve.mjs            ← 로컬 확인용 정적 서버(:8080, docs/ 서비스, wasm MIME 지정)
 │  └─ cli.mjs              ← Node 배치 변환 CLI (서버 탑재 시 그대로 사용 가능)
-└─ docs/                   ← 빌드 결과 = GitHub Pages 배포 폴더 (직접 고치지 말고 npm run build로만 갱신)
+├─ .github/workflows/pages.yml ← main 푸시 → npm ci → npm run build → Pages 배포 (자동)
+└─ docs/                   ← 빌드 결과(로컬 확인용, 저장소에 올리지 않음 — .gitignore)
 ```
 
 빠른 확인:
@@ -243,14 +244,14 @@ xformItem(item, M)    → 변환행렬 M을 적용한 새 도형(배치용)
 - **사용 기록(요약만 전송)**: 변환 완료/실패 시 워크허브 API로 요약만 기록 — `{사용자, 현장(선택), 파일명, 파일크기, 쪽수, 도곽기준, 누락외부참조, 소요시간, 결과(성공/실패), 실패사유}`. **도면 파일·PDF는 전송하지 않음.** 이 기록의 '실패(크기 초과)' 건수가 서버 변환(C) 도입 판단 지표.
 - **메모리 정리**: v1.2부터 작업마다 Worker를 새로 띄우고 종료하는 방식이 기본(§3). 별도 옵션 불필요.
 
-### 6-6. GitHub Pages 배포 (v1.5 정리 후, 운영 중)
+### 6-6. GitHub Pages 배포 (v1.5, 자동 배포)
 - 저장소: `jflowerk/dwg2pdf` (공개 — 무료 Pages 조건. 도면은 사용자 PC에서만 처리되므로 코드 공개는 무방, GPL 조건에도 부합)
-- 구조: 원본(`src/ web/ scripts/ assets/ HANDOFF.md package.json`)과 빌드 결과(`docs/`)를 한 저장소에 둔다.
-- 설정: Settings → Pages → Build and deployment → Source: **Deploy from a branch** → Branch: **`main`** / 폴더 **`/docs`** → Save. 이후 `main`에 커밋하면 1~2분 뒤 자동 반영.
-  - v1.4까지는 `main` / `(root)`였다. 루트 빌드 파일을 `docs/`로 옮긴 커밋이 `main`에 들어간 직후 이 설정을 바꿔야 사이트가 끊기지 않는다(그 사이 1~2분은 404 가능).
-- 수정 → 배포 순서: 원본 수정 → `npm run build`(→ `docs/` 전체 재생성) → `docs/` 포함해 커밋·푸시. **`docs/`를 손으로 고치지 말 것**(다음 빌드에서 덮어씀).
-- `docs/` 내용: `index.html`, `worker.js`, `Pretendard-Regular.ttf`, `libredwg-web.wasm`(통파일 10.8MB), `libredwg-web.wasm.part0~3`(3.5MB 조각), `.nojekyll`(Jekyll 처리 생략)
-  - `index.html`의 `fetchWasm()`이 통파일을 먼저 시도하고, 없으면 `WASM_PARTS`개 조각을 받아 합친 뒤 `WebAssembly.compile`. git push 배포에서는 통파일이 쓰이고, 조각은 GitHub 웹 업로드(파일 크기 제한)·다른 호스팅 대비용으로 함께 둔다.
+- **배포 방식: 원본만 커밋·푸시하면 끝.** `main`에 푸시되면 `.github/workflows/pages.yml`이 `npm ci` → `npm run build` → `docs/` 업로드 → Pages 배포를 자동으로 한다(1~2분). 진행 상황은 저장소 **Actions** 탭 "Pages 배포".
+- 저장소 설정(최초 1회): Settings → Pages → Build and deployment → Source: **GitHub Actions**
+  - v1.4까지는 Deploy from a branch → `main` / `(root)`(빌드 결과를 직접 커밋)였다.
+- `docs/`는 빌드 결과라 저장소에 올리지 않는다(.gitignore). 로컬 확인: `npm run build && npm run serve`.
+- 빌드 결과: `index.html`, `worker.js`, `Pretendard-Regular.ttf`, `libredwg-web.wasm`(통파일 10.8MB), `libredwg-web.wasm.part0~3`(3.5MB 조각), `.nojekyll`
+  - `index.html`의 `fetchWasm()`이 통파일을 먼저 시도하고, 없으면 `WASM_PARTS`개 조각을 받아 합친 뒤 `WebAssembly.compile`. 조각은 파일 크기 제한이 있는 다른 호스팅용 예비.
   - 조각 수가 바뀌면 `web/index.html`의 `WASM_PARTS`를 맞출 것(빌드가 경고).
 - 재현성: v1.5 정리 시 `npm ci && npm run build` 결과가 v1.4 배포 파일(`index.html`, `worker.js`, 글꼴, 조각 4개)과 **바이트 단위로 동일**함을 확인.
 
@@ -398,7 +399,7 @@ xformItem(item, M)    → 변환행렬 M을 적용한 새 도형(배치용)
 
 ### 13-2. 이후 수정
 ```
-변환기에 ○○ 기능 추가해 줘. HANDOFF.md §9 함정을 지키고, 고친 뒤 npm run build → 커밋·푸시하고,
+변환기에 ○○ 기능 추가해 줘. HANDOFF.md §9 함정을 지키고, 고친 뒤 npm run build로 로컬 확인 → 원본만 커밋·푸시(배포는 Actions가 자동)하고,
 HANDOFF.md 개정 이력·검증 결과도 갱신해 줘.
 ```
 
