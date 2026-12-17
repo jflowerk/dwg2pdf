@@ -54,6 +54,8 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .opts .lbl { color: var(--muted); font-size: 13px; }
 select { font: inherit; font-size: 14px; padding: 5px 8px; border-radius: var(--r); border: 1px solid var(--line); background: var(--sheet); color: var(--ink); }
 .opts .spacer { flex: 1 1 auto; }
+.engine { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.engine.bad { color: var(--bad); }
 .summary { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
 .summary .count { font-family: var(--f-mono); font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .table-wrap { overflow-x: auto; }
@@ -122,6 +124,7 @@ td.num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; white-s
     </label>
     <label for="xref"><input type="checkbox" id="xref" checked> 외부참조 합치기</label>
     <span class="spacer"></span>
+    <span class="engine" id="engine" role="status" hidden></span>
     <button class="primary" id="run" type="button" disabled>변환 시작</button>
   </section>
 
@@ -161,9 +164,10 @@ td.num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; white-s
   const $ = s => document.querySelector(s);
   const rowsEl = $('#rows');
   let items = []; // {id,index,file,rel,status,step,pdf,pages,key,groups,missing,tooBig,failedX,xrefDropped,xrefOff,mapping,error}
-  let allFiles = []; let busy = false; let seq = 0;
+  let allFiles = []; let busy = false; let seq = 0; let batch = { total: 0 };
+  const TITLE = document.title;
   const XREF_LIMIT = 90 * 1048576;
-  const fmtMB = n => (n / 1048576).toFixed(1) + ' MB';
+  const fmtMB = n => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n > 0 ? Math.max(1, Math.round(n / 1024)) + ' KB' : '0 KB';
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const toast = (t) => { const el = $('#toast'); el.textContent = t; el.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => el.hidden = true, 3500); };
 
@@ -171,13 +175,26 @@ td.num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; white-s
   //      so each file starts with an empty engine memory (the engine heap never shrinks on its own).
   let modP = null;
   const WASM_PARTS = 4; // engine split into parts (<3.5 MB each) for hosts with file-size limits
-  const fetchWasm = async () => {
-    const one = await fetch(new URL('libredwg-web.wasm', location.href)).catch(() => null);
-    if (one && one.ok) return one.arrayBuffer();
-    const bufs = await Promise.all(Array.from({ length: WASM_PARTS }, (_, i) => fetch(new URL('libredwg-web.wasm.part' + i, location.href)).then(r => { if (!r.ok) throw new Error('엔진 파일을 불러오지 못했습니다'); return r.arrayBuffer(); })));
-    const total = bufs.reduce((a, b) => a + b.byteLength, 0); const out = new Uint8Array(total); let o = 0; for (const b of bufs) { out.set(new Uint8Array(b), o); o += b.byteLength; } return out.buffer;
+  const WASM_SIZE = 10810696; // used for the progress bar when the server does not report a usable length
+  const setEngine = (t, bad) => { const el = $('#engine'); el.textContent = t || ''; el.hidden = !t; el.classList.toggle('bad', !!bad); };
+  let engineGot = 0;
+  const engineTick = n => { engineGot += n; setEngine(`변환 엔진 내려받는 중 ${Math.min(99, Math.floor(engineGot / WASM_SIZE * 100))}%`); };
+  const readBody = async r => {
+    if (!r.body || !r.body.getReader) { const b = await r.arrayBuffer(); engineTick(b.byteLength); return new Uint8Array(b); }
+    const rd = r.body.getReader(); const chunks = []; let n = 0;
+    for (;;) { const { done, value } = await rd.read(); if (done) break; chunks.push(value); n += value.length; engineTick(value.length); }
+    const out = new Uint8Array(n); let o = 0; for (const c of chunks) { out.set(c, o); o += c.length; } return out;
   };
-  const getModule = () => modP || (modP = fetchWasm().then(b => WebAssembly.compile(b)).catch(e => { modP = null; throw e; }));
+  const fetchWasm = async () => {
+    engineGot = 0; setEngine('변환 엔진 내려받는 중 0%');
+    const one = await fetch(new URL('libredwg-web.wasm', location.href)).catch(() => null);
+    if (one && one.ok) return (await readBody(one)).buffer;
+    const bufs = await Promise.all(Array.from({ length: WASM_PARTS }, (_, i) => fetch(new URL('libredwg-web.wasm.part' + i, location.href)).then(r => { if (!r.ok) throw new Error('엔진 파일을 불러오지 못했습니다'); return readBody(r); })));
+    const total = bufs.reduce((a, b) => a + b.length, 0); const out = new Uint8Array(total); let o = 0; for (const b of bufs) { out.set(b, o); o += b.length; } return out.buffer;
+  };
+  const getModule = () => modP || (modP = fetchWasm().then(b => { setEngine('변환 엔진 준비 중'); return WebAssembly.compile(b); })
+    .then(m => { setEngine(''); return m; })
+    .catch(e => { modP = null; setEngine('변환 엔진을 불러오지 못했습니다 · 새로고침해 보세요', true); throw e; }));
   function job(msg, onStep) {
     return new Promise(async (res, rej) => {
       let mod = null; try { mod = await getModule(); } catch { }
@@ -271,9 +288,9 @@ td.num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; white-s
       .sort((a, b) => a.rel.localeCompare(b.rel, 'ko'));
     // XR- / X- background files referenced by others: keep them but skip by default
     for (const it of items) it.isXref = /^xr?[-_ ]/i.test(it.file.name);
-    $('#run').disabled = !items.length;
+    batch = { total: 0 };
     if (!dwgs.length) toast('DWG 파일을 찾지 못했습니다. 다른 폴더를 골라 주세요.');
-    else { const empty = dwgs.filter(f => f.size === 0).length; if (empty) toast(`${empty}개 파일이 0 MB로 보입니다. 웍스 드라이브처럼 폴더 경로가 길거나 '온라인 전용'인 파일은 브라우저가 읽지 못합니다. 바탕화면 등 짧은 경로로 복사한 뒤 다시 고르세요.`); }
+    else { const empty = dwgs.filter(f => f.size === 0).length; if (empty) toast(`${empty}개 파일의 크기가 0으로 보입니다. 웍스 드라이브처럼 폴더 경로가 길거나 '온라인 전용'인 파일은 브라우저가 읽지 못합니다. 바탕화면 등 짧은 경로로 복사한 뒤 다시 고르세요.`); }
     render();
   }
 
@@ -281,6 +298,14 @@ td.num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; white-s
     const done = items.filter(i => i.pdf || i.dxf).length;
     $('#count').textContent = items.length ? `DWG ${items.length}개 · 변환 완료 ${done}개` : '선택한 파일 없음';
     $('#zipAll').disabled = done === 0 || busy;
+    // run button: what pressing it will do
+    const run = $('#run'); const main = mainItems(); const left = main.filter(i => !hasResult(i)).length;
+    run.disabled = busy || !items.length;
+    run.textContent = busy ? '변환 중…' : !items.length || left === main.length ? '변환 시작' : left ? `남은 ${left}개 변환` : '전체 다시 변환';
+    // tab title: progress is visible while working in another window
+    const queued = items.filter(i => i.queued).length; const bad = items.filter(i => i.status === 'bad').length;
+    document.title = busy || queued ? `(${batch.total - queued + 1}/${batch.total}) 변환 중 · ${TITLE}`
+      : batch.total ? `${bad ? `⚠ 실패 ${bad}개` : '✓ 변환 완료'} · ${TITLE}` : TITLE;
     if (!items.length) return;
     rowsEl.innerHTML = '';
     for (const it of items) { const tr = document.createElement('tr'); tr.id = 'r' + it.id; rowsEl.appendChild(tr); renderRow(it); }
@@ -308,20 +333,21 @@ td.num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; white-s
     tr.innerHTML = `<td><div class="fname">${esc(it.file.name)}</div>${dir ? `<div class="fpath">${esc(dir)}</div>` : ''}${it.isXref && it.status === 'wait' ? '<div class="step">외부참조용 배경 파일로 보입니다</div>' : ''}${it.step ? `<div class="step">${esc(it.step)}</div>` : ''}${notes ? `<div class="notes">${notes}</div>` : ''}</td>
       <td class="num">${fmtMB(it.file.size)}</td><td>${statusPill(it)}${it.ms ? `<div class="step">${(it.ms / 1000).toFixed(0)}초</div>` : ''}</td>
       <td class="num">${it.pages ?? '—'}</td><td>${sel}</td>
-      <td><div class="btns">${it.status === 'skip' ? '<button class="small" type="button" data-conv>따로 변환</button>' : `${(it.pdf || !it.dxf) ? `<button class="small" type="button" data-save ${it.pdf ? '' : 'disabled'}>PDF 저장</button>` : ''}${it.dxf ? `<button class="small" type="button" data-dxf>DXF 저장</button>` : ''}`}</div>${it.dxfInfo ? `<div class="step">DXF ${fmtMB(it.dxf.size)} · 레이어 ${it.dxfInfo.layers}개</div>` : ''}</td>`;
+      <td><div class="btns">${it.status === 'skip' ? '<button class="small" type="button" data-conv>따로 변환</button>' : it.status === 'bad' ? '<button class="small" type="button" data-retry>다시 시도</button>' : `${(it.pdf || !it.dxf) ? `<button class="small" type="button" data-save ${it.pdf ? '' : 'disabled'}>PDF 저장</button>` : ''}${it.dxf ? `<button class="small" type="button" data-dxf>DXF 저장</button>` : ''}`}</div>${it.dxfInfo ? `<div class="step">DXF ${fmtMB(it.dxf.size)} · 레이어 ${it.dxfInfo.layers}개</div>` : ''}</td>`;
     const sv = tr.querySelector('[data-save]'); if (sv) sv.onclick = () => saveOne(it);
     const sd = tr.querySelector('[data-dxf]'); if (sd) sd.onclick = () => saveDxf(it);
     const cv = tr.querySelector('[data-conv]'); if (cv) cv.onclick = () => { it.step = ''; requeue(it); };
+    const rt = tr.querySelector('[data-retry]'); if (rt) rt.onclick = () => { it.error = null; requeue(it); };
     const ks = tr.querySelector('[data-key]'); if (ks) { ks.onchange = () => { it.key = ks.value; requeue(it); }; ks.disabled = busy; }
     tr.querySelectorAll('[data-map]').forEach(s => { s.onchange = () => { if (s.value === '') return; it.mapping[s.dataset.map] = s.value; requeue(it); }; s.disabled = busy; });
   }
-  function requeue(it) { it.status = 'wait'; it.pdf = null; it.dxf = null; it.dxfInfo = null; it.step = '다시 변환 대기'; renderRow(it); if (!busy) next(); }
+  function requeue(it) { if (!busy && !items.some(i => i.queued)) batch = { total: 0 }; batch.total++; it.status = 'wait'; it.pdf = null; it.dxf = null; it.dxfInfo = null; it.saved = false; it.step = '다시 변환 대기'; renderRow(it); if (!busy) next(); else render(); }
 
   function opts() { return { paper: $('#paper').value, mode: $('#mode').value, xref: $('#xref').checked, format: $('#fmt').value }; }
   async function next() {
     if (busy) return;
     const it = items.find(i => i.status === 'wait' && i.queued);
-    if (!it) { $('#run').disabled = !items.length; render(); return; }
+    if (!it) { render(); return; }
     busy = true; it.status = 'run'; it.step = '준비 중'; it.error = null; render();
     const t0 = performance.now();
     try {
@@ -336,10 +362,16 @@ td.num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; white-s
     }
     it.queued = false; busy = false; render(); next();
   }
+  // main files = everything except XR-/X- background files (unless the folder holds nothing else)
+  const mainItems = () => { const skipX = items.some(i => !i.isXref); return items.filter(i => !(skipX && i.isXref)); };
+  const hasResult = i => !!(i.pdf || i.dxf);
   $('#run').onclick = () => {
-    const skipX = items.some(i => !i.isXref);
-    for (const it of items) { if (skipX && it.isXref) { it.status = 'skip'; it.step = '외부참조 배경 파일이라 따로 변환하지 않았습니다'; continue; } it.status = 'wait'; it.queued = true; it.pdf = null; it.dxf = null; it.dxfInfo = null; it.key = it.key; }
-    $('#run').disabled = true; next();
+    if (busy) return;
+    const main = mainItems(); let todo = main.filter(i => !hasResult(i));
+    if (!todo.length) todo = main; // everything is done → this press means "convert all again" (e.g. after changing paper)
+    for (const it of items) if (!main.includes(it) && !hasResult(it)) { it.status = 'skip'; it.step = '외부참조 배경 파일이라 따로 변환하지 않았습니다'; }
+    for (const it of todo) { it.status = 'wait'; it.queued = true; it.pdf = null; it.dxf = null; it.dxfInfo = null; it.saved = false; it.step = ''; }
+    batch = { total: todo.length }; next();
   };
   // requeued items need queued flag
   const _requeue = requeue; requeue = function (it) { it.queued = true; _requeue(it); };
@@ -356,11 +388,12 @@ td.num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; white-s
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
   }
   const pdfName = it => it.file.name.replace(/\.dwg$/i, '') + '.pdf';
-  function saveOne(it) { if (it.pdf) saveBlob(pdfName(it), new Blob([it.pdf], { type: 'application/pdf' })); }
+  function saveOne(it) { if (it.pdf) { it.saved = true; saveBlob(pdfName(it), new Blob([it.pdf], { type: 'application/pdf' })); } }
   const dxfName = it => it.file.name.replace(/\.dwg$/i, '') + '.dxf';
-  function saveDxf(it) { if (it.dxf) saveBlob(dxfName(it), it.dxf); }
+  function saveDxf(it) { if (it.dxf) { it.saved = true; saveBlob(dxfName(it), it.dxf); } }
   $('#zipAll').onclick = async () => {
     const done = items.filter(i => i.pdf || i.dxf); if (!done.length) return;
+    for (const it of done) it.saved = true;
     const entries = [];
     for (const it of done) { const base = it.rel.replace(/\.dwg$/i, ''); if (it.pdf) entries.push({ name: base + '.pdf', data: new Uint8Array(it.pdf) }); if (it.dxf) entries.push({ name: base + '.dxf', data: it.dxf }); }
     for (const e of entries) if (e.data instanceof Blob) e.data = new Uint8Array(await e.data.arrayBuffer());
@@ -405,6 +438,8 @@ td.num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; white-s
     if (entries.length) { for (const en of entries) await walk(en, ''); setFiles(out); }
     else setFiles(e.dataTransfer.files);
   });
+  // leaving the page throws away running work and results that were never saved
+  addEventListener('beforeunload', e => { if (busy || items.some(i => i.queued || (hasResult(i) && !i.saved))) { e.preventDefault(); e.returnValue = ''; } });
   getModule().catch(() => { });
 })();
 </script>
