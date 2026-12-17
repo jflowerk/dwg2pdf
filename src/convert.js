@@ -19,6 +19,13 @@ export function makeMeasure(fontBytes) {
 
 const toAB = bytes => bytes instanceof ArrayBuffer ? bytes : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
 
+// DWG files start with a version tag such as "AC1015" / "AC1032". Anything else (empty, truncated, renamed file)
+// is rejected before parsing — otherwise the engine returns an empty drawing and a blank PDF page.
+export function assertDwg(bytes) {
+  const u = bytes instanceof ArrayBuffer ? new Uint8Array(bytes, 0, Math.min(6, bytes.byteLength)) : bytes.subarray(0, 6);
+  if (u.length < 6 || !/^AC\d{4}$/.test(String.fromCharCode(...u))) throw new Error('DWG 파일이 아니거나 손상된 파일입니다');
+}
+
 // external references: BLOCK_HEADER with flag&4 → { blockName: savedPath }  (must run before dwg_free)
 function xrefList(lib, data) {
   const xrefPaths = new Map();
@@ -39,6 +46,7 @@ function xrefList(lib, data) {
 
 // cheap probe: only the external-reference list (no JS conversion of the drawing)
 export function probeDwg(lib, bytes) {
+  assertDwg(bytes);
   const data = lib.dwg_read_data(toAB(bytes), Dwg_File_Type.DWG);
   if (!data) throw new Error('DWG 파일을 읽지 못했습니다');
   const xrefPaths = xrefList(lib, data); lib.dwg_free(data);
@@ -47,6 +55,7 @@ export function probeDwg(lib, bytes) {
 
 // read DWG -> { db, xrefPaths: Map(blockName -> path), version }
 export function readDwg(lib, bytes) {
+  assertDwg(bytes);
   const data = lib.dwg_read_data(toAB(bytes), Dwg_File_Type.DWG);
   if (!data) throw new Error('DWG 파일을 읽지 못했습니다');
   let version = ''; try { version = lib.dwg_get_version_type(data)?.description || ''; } catch { }
